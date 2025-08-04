@@ -1,0 +1,403 @@
+---
+title: React  渲染更新全流程
+description: 深入理解 React  的渲染更新全流程，包括各个阶段的作用和实现机制
+---
+
+# React  渲染更新全流程
+
+React  的渲染更新是一个复杂而精妙的过程，它将用户界面的更新分解为多个阶段，每个阶段都有明确的职责。本文将详细介绍 React  渲染更新的完整流程。
+
+## 🎯 核心概念
+
+### 渲染流程概览
+
+React  的渲染更新主要分为以下几个阶段：
+
+1. **调度阶段（Scheduler）**：确定更新的优先级和时间片
+2. **协调阶段（Reconciler）**：构建 Fiber 树，执行 Diff 算法
+3. **提交阶段（Commit）**：将变更应用到真实 DOM
+4. **副作用处理**：执行 useEffect、useLayoutEffect 等副作用
+
+### 关键术语
+
+- **Fiber**：React  的工作单元，包含组件信息和更新信息
+- **Lane**：优先级模型，用于确定更新的优先级
+- **Work Loop**：工作循环，处理 Fiber 节点的遍历和更新
+- **Time Slicing**：时间切片，将长时间任务分割成小块
+
+## 🔄 渲染更新流程图
+
+<Mermaid
+  chart="
+flowchart TD
+    A[用户交互/状态更新] --> B[创建更新对象]
+    B --> C[调度阶段 Scheduler]
+    C --> D{是否有更高优先级任务?}
+    D -->|是| E[中断当前任务]
+    D -->|否| F[协调阶段 Reconciler]
+    E --> C
+    F --> G[构建 Fiber 树]
+    G --> H[执行 Diff 算法]
+    H --> I[标记副作用]
+    I --> J{协调阶段完成?}
+    J -->|否| F
+    J -->|是| K[提交阶段 Commit]
+    K --> L[DOM 操作]
+    L --> M[执行同步副作用]
+    M --> N[调度异步副作用]
+    N --> O[渲染完成]
+    
+    subgraph Scheduler [调度阶段]
+    C
+    D
+    E
+    end
+    
+    subgraph Reconciler [协调阶段]
+    F
+    G
+    H
+    I
+    J
+    end
+    
+    subgraph Commit [提交阶段]
+    K
+    L
+    M
+    N
+    end"
+/>
+
+## 📋 详细阶段分析
+
+### 1. 调度阶段（Scheduler）
+
+调度阶段是 React  并发特性的核心，负责管理更新的优先级和时间分配。
+
+#### 主要职责：
+
+- **优先级管理**：根据更新的来源确定优先级
+- **时间切片**：将长时间任务分割成小块，避免阻塞主线程
+- **任务调度**：在合适的时机执行更新任务
+- **中断恢复**：支持高优先级任务中断低优先级任务
+
+#### 优先级分类：
+
+```javascript
+// React  的优先级模型
+const SyncLane = 0b0000000000000000000000000000001; // 同步优先级
+const InputContinuousLane = 0b0000000000000000000000000000010; // 输入连续优先级
+const DefaultLane = 0b0000000000000000000000000001000; // 默认优先级
+const IdleLane = 0b0000000000000000000000001000000; // 空闲优先级
+```
+
+#### 调度算法：
+
+```javascript
+// 简化的调度逻辑
+function scheduleUpdate(fiber, lane) {
+  // 1. 创建更新对象
+  const update = createUpdate(lane);
+  
+  // 2. 将更新加入队列
+  enqueueUpdate(fiber, update);
+  
+  // 3. 调度任务
+  scheduleCallback(priorityLevel, performWork);
+}
+```
+
+### 2. 协调阶段（Reconciler）
+
+协调阶段是 React 的核心，负责构建 Fiber 树、执行 Diff 算法、标记副作用。
+
+#### 主要职责：
+
+- **Fiber 树构建**：根据组件树构建 Fiber 节点树
+- **Diff 算法执行**：比较新旧 Fiber 树，找出差异
+- **副作用标记**：标记需要执行的副作用
+- **状态计算**：计算组件的最终状态
+
+#### 工作循环（Work Loop）：
+
+```javascript
+// 简化的工作循环
+function workLoop() {
+  while (workInProgress !== null && !shouldYield()) {
+    performUnitOfWork(workInProgress);
+  }
+  
+  if (workInProgress !== null) {
+    // 还有工作要做，继续调度
+    return workLoop;
+  } else {
+    // 工作完成，进入提交阶段
+    commitRoot();
+  }
+}
+
+function performUnitOfWork(fiber) {
+  // 1. 开始工作
+  beginWork(fiber);
+  
+  if (fiber.child) {
+    return fiber.child;
+  }
+  
+  // 2. 完成工作
+  while (fiber) {
+    completeWork(fiber);
+    
+    if (fiber.sibling) {
+      return fiber.sibling;
+    }
+    
+    fiber = fiber.return;
+  }
+}
+```
+
+#### 开始工作（beginWork）：
+
+```javascript
+function beginWork(fiber) {
+  // 1. 判断是否需要更新
+  if (fiber.alternate === null) {
+    // 新节点，需要挂载
+    return mountChildFibers(fiber);
+  } else {
+    // 更新节点，需要 Diff
+    return reconcileChildFibers(fiber);
+  }
+}
+```
+
+#### 完成工作（completeWork）：
+
+```javascript
+function completeWork(fiber) {
+  // 1. 创建 DOM 节点（如果需要）
+  if (fiber.tag === HostComponent) {
+    createInstance(fiber);
+  }
+  
+  // 2. 标记副作用
+  if (fiber.flags !== NoFlags) {
+    // 将副作用向上冒泡
+    bubbleProperties(fiber);
+  }
+}
+```
+
+### 3. 提交阶段（Commit）
+
+提交阶段负责将协调阶段的变更应用到真实 DOM，这是同步执行的，不能被中断。
+
+#### 主要职责：
+
+- **DOM 操作**：创建、更新、删除 DOM 节点
+- **同步副作用执行**：执行 useLayoutEffect 等同步副作用
+- **异步副作用调度**：调度 useEffect 等异步副作用
+- **事件绑定**：绑定事件监听器
+
+#### 提交阶段细分：
+
+```javascript
+function commitRoot() {
+  // 1. 提交前：准备阶段
+  commitBeforeMutationEffects();
+  
+  // 2. 提交中：DOM 操作
+  commitMutationEffects();
+  
+  // 3. 提交后：副作用处理
+  commitLayoutEffects();
+}
+```
+
+#### 提交前阶段：
+
+```javascript
+function commitBeforeMutationEffects() {
+  // 1. 执行 getSnapshotBeforeUpdate
+  // 2. 调度 useLayoutEffect 清理函数
+  // 3. 准备 DOM 操作
+}
+```
+
+#### 提交中阶段：
+
+```javascript
+function commitMutationEffects() {
+  // 1. 删除节点
+  commitDeletion();
+  
+  // 2. 插入节点
+  commitPlacement();
+  
+  // 3. 更新节点
+  commitUpdate();
+  
+  // 4. 重置文本节点
+  resetTextContent();
+}
+```
+
+#### 提交后阶段：
+
+```javascript
+function commitLayoutEffects() {
+  // 1. 执行 useLayoutEffect
+  // 2. 绑定事件监听器
+  // 3. 调度 useEffect
+}
+```
+
+### 4. 副作用处理
+
+副作用处理是渲染流程的最后阶段，负责执行各种副作用。
+
+#### 同步副作用：
+
+```javascript
+// useLayoutEffect 在提交后同步执行
+function commitLayoutEffects() {
+  // 执行 useLayoutEffect 回调
+  commitLayoutEffectOnFiber();
+}
+```
+
+#### 异步副作用：
+
+```javascript
+// useEffect 在提交后异步执行
+function commitLayoutEffects() {
+  // 调度 useEffect
+  scheduleEffect();
+}
+
+function scheduleEffect() {
+  // 在下一个事件循环中执行
+  scheduleCallback(NormalPriority, flushPassiveEffects);
+}
+```
+
+## 🎯 实际应用示例
+
+### 1. 状态更新流程
+
+```javascript
+function Counter() {
+  const [count, setCount] = useState(0);
+  
+  const handleClick = () => {
+    setCount(count + 1); // 触发更新流程
+  };
+  
+  return (
+    <div>
+      <p>Count: {count}</p>
+      <button onClick={handleClick}>Increment</button>
+    </div>
+  );
+}
+```
+
+**更新流程分析：**
+
+1. **调度阶段**：`setCount` 创建更新，调度为默认优先级
+2. **协调阶段**：构建 Fiber 树，Diff 算法比较差异
+3. **提交阶段**：更新 DOM 中的文本内容
+4. **副作用处理**：执行相关的 useEffect
+
+### 2. 并发特性示例
+
+```javascript
+function App() {
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState([]);
+  
+  // 高优先级更新：用户输入
+  const handleInputChange = (e) => {
+    setQuery(e.target.value); // 立即更新
+  };
+  
+  // 低优先级更新：搜索结果
+  useEffect(() => {
+    if (query) {
+      // 使用 startTransition 标记为低优先级
+      startTransition(() => {
+        searchAPI(query).then(setResults);
+      });
+    }
+  }, [query]);
+  
+  return (
+    <div>
+      <input value={query} onChange={handleInputChange} />
+      <SearchResults results={results} />
+    </div>
+  );
+}
+```
+
+**并发特性分析：**
+
+1. **输入更新**：高优先级，立即执行
+2. **搜索更新**：低优先级，可被中断
+3. **时间切片**：避免长时间阻塞主线程
+
+## 🚀 性能优化策略
+
+### 1. 合理使用优先级
+
+```javascript
+// 使用 startTransition 标记非紧急更新
+function handleClick() {
+  setUrgentState(newValue); // 紧急更新
+  
+  startTransition(() => {
+    setNonUrgentState(newValue); // 非紧急更新
+  });
+}
+```
+
+### 2. 避免不必要的重新渲染
+
+```javascript
+// 使用 React.memo 避免不必要的协调
+const ExpensiveComponent = React.memo(({ data }) => {
+  return <div>{/* 昂贵的渲染逻辑 */}</div>;
+});
+```
+
+### 3. 优化副作用执行
+
+```javascript
+// 合理使用 useEffect 的依赖数组
+useEffect(() => {
+  // 只在依赖变化时执行
+}, [dependency]);
+```
+
+## 📝 总结
+
+React  的渲染更新流程是一个精心设计的系统，通过以下机制实现高效更新：
+
+1. **调度阶段**：管理优先级和时间切片，支持并发特性
+2. **协调阶段**：构建 Fiber 树，执行 Diff 算法，标记副作用
+3. **提交阶段**：同步执行 DOM 操作，确保一致性
+4. **副作用处理**：异步执行副作用，避免阻塞渲染
+
+**一句话总结：** React  通过调度、协调、提交三个阶段，将渲染更新分解为可中断的协调阶段和不可中断的提交阶段，实现了并发渲染和高效更新。
+
+理解这个流程有助于我们：
+- 编写更高效的 React 组件
+- 合理使用并发特性
+- 优化应用性能
+- 调试渲染相关问题
+
+---
+
+**下一步**：[Hooks 深度解析](./hooks-deep-dive.mdx) - 深入理解 Hooks 的实现机制 

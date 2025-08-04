@@ -1,0 +1,600 @@
+---
+title: 策略编写与回测方案 - Node.js + OKX
+description: 使用 Node.js 实现量化交易策略，基于 OKX BTC/USDT 现货数据进行回测
+---
+
+# 策略编写与回测方案
+
+## 项目结构
+
+```
+quant-trading/
+├── src/
+│   ├── data/
+│   │   ├── okx-client.js      # OKX API 客户端
+│   │   └── data-processor.js  # 数据处理
+│   ├── strategies/
+│   │   ├── base-strategy.js   # 基础策略类
+│   │   └── rsi-strategy.js    # RSI 策略实现
+│   ├── backtest/
+│   │   ├── backtest-engine.js # 回测引擎
+│   │   └── performance.js     # 性能分析
+│   └── utils/
+│       ├── indicators.js      # 技术指标
+│       └── logger.js          # 日志工具
+├── config/
+│   └── config.js              # 配置文件
+├── data/
+│   └── btc-usdt-data.json     # 历史数据
+├── results/
+│   └── backtest-results.json  # 回测结果
+├── package.json
+└── README.md
+```
+
+## 环境配置
+
+### 1. 项目初始化
+
+```bash
+mkdir quant-trading
+cd quant-trading
+npm init -y
+
+# 配置 package.json 支持 ESM
+echo '{
+  "type": "module",
+  "scripts": {
+    "start": "node main.js",
+    "dev": "nodemon main.js",
+    "test": "jest"
+  }
+}' > package.json
+
+# 安装依赖
+npm install axios moment lodash technicalindicators
+npm install --save-dev nodemon jest
+```
+
+### 2. 配置文件
+
+```javascript
+// config/config.js
+export default {
+  okx: {
+    apiKey: process.env.OKX_API_KEY || 'your-api-key',
+    secretKey: process.env.OKX_SECRET_KEY || 'your-secret-key',
+    passphrase: process.env.OKX_PASSPHRASE || 'your-passphrase',
+    baseUrl: 'https://www.okx.com',
+    sandbox: false
+  },
+  
+  trading: {
+    symbol: 'BTC-USDT',
+    timeframe: '1H',
+    initialCapital: 10000,
+    commission: 0.001,
+    slippage: 0.0005
+  },
+  
+  strategy: {
+    rsi: {
+      period: 14,
+      oversold: 20,
+      overbought: 80,
+      callbackThreshold: 5
+    }
+  },
+  
+  backtest: {
+    startDate: '2023-01-01',
+    endDate: '2023-12-31',
+    dataFile: './data/btc-usdt-data.json'
+  }
+};
+```
+
+## OKX 数据获取
+
+### OKX API 客户端
+
+```javascript
+// src/data/okx-client.js
+import axios from 'axios';
+import crypto from 'crypto';
+import config from '../../config/config.js';
+
+class OKXClient {
+  constructor() {
+    this.apiKey = config.okx.apiKey;
+    this.secretKey = config.okx.secretKey;
+    this.passphrase = config.okx.passphrase;
+    this.baseUrl = config.okx.baseUrl;
+  }
+
+  generateSignature(timestamp, method, requestPath, body = '') {
+    const message = timestamp + method + requestPath + body;
+    return crypto
+      .createHmac('sha256', this.secretKey)
+      .update(message)
+      .digest('base64');
+  }
+
+  getHeaders(method, requestPath, body = '') {
+    const timestamp = new Date().toISOString();
+    const signature = this.generateSignature(timestamp, method, requestPath, body);
+    
+    return {
+      'OK-ACCESS-KEY': this.apiKey,
+      'OK-ACCESS-SIGN': signature,
+      'OK-ACCESS-TIMESTAMP': timestamp,
+      'OK-ACCESS-PASSPHRASE': this.passphrase,
+      'Content-Type': 'application/json'
+    };
+  }
+
+  async getKlineData(symbol, timeframe, startTime, endTime) {
+    try {
+      const requestPath = `/api/v5/market/candles?instId=${symbol}&bar=${timeframe}&after=${startTime}&before=${endTime}`;
+      const headers = this.getHeaders('GET', requestPath);
+      
+      const response = await axios.get(`${this.baseUrl}${requestPath}`, { headers });
+      
+      if (response.data.code === '0') {
+        return this.processKlineData(response.data.data);
+      } else {
+        throw new Error(`API Error: ${response.data.msg}`);
+      }
+    } catch (error) {
+      console.error('获取K线数据失败:', error.message);
+      return [];
+    }
+  }
+
+  processKlineData(rawData) {
+    return rawData.map(item => ({
+      timestamp: parseInt(item[0]),
+      date: new Date(parseInt(item[0])),
+      open: parseFloat(item[1]),
+      high: parseFloat(item[2]),
+      low: parseFloat(item[3]),
+      close: parseFloat(item[4]),
+      volume: parseFloat(item[5]),
+      currencyVolume: parseFloat(item[6])
+    }));
+  }
+
+  async getHistoricalData(symbol, timeframe, startDate, endDate) {
+    const startTime = new Date(startDate).getTime();
+    const endTime = new Date(endDate).getTime();
+    
+    let allData = [];
+    let currentTime = startTime;
+    
+    while (currentTime < endTime) {
+      const nextTime = Math.min(currentTime + 100 * 60 * 60 * 1000, endTime);
+      
+      const data = await this.getKlineData(symbol, timeframe, currentTime, nextTime);
+      allData = allData.concat(data);
+      
+      currentTime = nextTime;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    
+    return allData.sort((a, b) => a.timestamp - b.timestamp);
+  }
+}
+
+export default OKXClient;
+```
+
+## RSI 回调策略实现
+
+### 基础策略类
+
+```javascript
+// src/strategies/base-strategy.js
+class BaseStrategy {
+  constructor(name, parameters = {}) {
+    this.name = name;
+    this.parameters = parameters;
+    this.positions = [];
+    this.cash = 10000;
+    this.commission = 0.001;
+    this.slippage = 0.0005;
+    this.trades = [];
+    this.equity = [];
+  }
+
+  calculateSignal(data) {
+    throw new Error('子类必须实现 calculateSignal 方法');
+  }
+
+  buy(price, timestamp, reason = '') {
+    if (this.cash <= 0) return false;
+    
+    const adjustedPrice = price * (1 + this.slippage);
+    const shares = Math.floor(this.cash / adjustedPrice);
+    
+    if (shares > 0) {
+      const cost = shares * adjustedPrice * (1 + this.commission);
+      
+      if (cost <= this.cash) {
+        this.positions.push({
+          type: 'BUY',
+          shares,
+          price: adjustedPrice,
+          timestamp,
+          cost
+        });
+        
+        this.cash -= cost;
+        
+        this.trades.push({
+          type: 'BUY',
+          price: adjustedPrice,
+          shares,
+          timestamp,
+          reason,
+          cash: this.cash,
+          totalValue: this.getCurrentValue(adjustedPrice)
+        });
+        
+        return true;
+      }
+    }
+    
+    return false;
+  }
+
+  sell(price, timestamp, reason = '') {
+    if (this.positions.length === 0) return false;
+    
+    const adjustedPrice = price * (1 - this.slippage);
+    const position = this.positions.pop();
+    const revenue = position.shares * adjustedPrice * (1 - this.commission);
+    
+    this.cash += revenue;
+    
+    this.trades.push({
+      type: 'SELL',
+      price: adjustedPrice,
+      shares: position.shares,
+      timestamp,
+      reason,
+      profit: revenue - position.cost,
+      cash: this.cash,
+      totalValue: this.getCurrentValue(adjustedPrice)
+    });
+    
+    return true;
+  }
+
+  getCurrentValue(currentPrice) {
+    const positionValue = this.positions.reduce((sum, pos) => 
+      sum + (pos.shares * currentPrice), 0
+    );
+    return this.cash + positionValue;
+  }
+
+  recordEquity(timestamp, price) {
+    this.equity.push({
+      timestamp,
+      price,
+      cash: this.cash,
+      positionValue: this.positions.reduce((sum, pos) => 
+        sum + (pos.shares * price), 0
+      ),
+      totalValue: this.getCurrentValue(price)
+    });
+  }
+}
+
+export default BaseStrategy;
+```
+
+### RSI 回调策略
+
+```javascript
+// src/strategies/rsi-strategy.js
+import BaseStrategy from './base-strategy.js';
+import { RSI } from 'technicalindicators';
+
+class RSIStrategy extends BaseStrategy {
+  constructor(parameters = {}) {
+    const defaultParams = {
+      period: 14,
+      oversold: 20,
+      overbought: 80,
+      callbackThreshold: 5
+    };
+    
+    super('RSI Callback Strategy', { ...defaultParams, ...parameters });
+    
+    this.rsiValues = [];
+    this.lastSignal = null;
+  }
+
+  calculateSignal(data) {
+    if (data.length < this.parameters.period + 3) {
+      return 'HOLD';
+    }
+
+    const prices = data.map(d => d.close);
+    const rsiValues = RSI.calculate({ period: this.parameters.period, values: prices });
+    
+    if (rsiValues.length < 3) {
+      return 'HOLD';
+    }
+
+    this.rsiValues = rsiValues;
+    const currentRSI = rsiValues[rsiValues.length - 1];
+    const previousRSI = rsiValues[rsiValues.length - 2];
+    const beforePreviousRSI = rsiValues[rsiValues.length - 3];
+
+    // 检测回调
+    const isCallback = this.detectCallback(
+      [beforePreviousRSI, previousRSI, currentRSI], 
+      this.parameters.callbackThreshold
+    );
+
+    // RSI 低于 20 且有回调，买入信号
+    if (currentRSI < this.parameters.oversold && isCallback) {
+      if (this.lastSignal !== 'BUY') {
+        this.lastSignal = 'BUY';
+        return 'BUY';
+      }
+    }
+    
+    // RSI 高于 80 且有回调，卖出信号
+    else if (currentRSI > this.parameters.overbought && isCallback) {
+      if (this.lastSignal !== 'SELL') {
+        this.lastSignal = 'SELL';
+        return 'SELL';
+      }
+    }
+
+    return 'HOLD';
+  }
+
+  detectCallback(values, threshold = 5) {
+    if (values.length < 3) return false;
+    
+    const current = values[values.length - 1];
+    const previous = values[values.length - 2];
+    const beforePrevious = values[values.length - 3];
+    
+    // 检测回调：先上升后下降，或先下降后上升
+    if (beforePrevious < previous && previous > current) {
+      return (previous - current) / previous * 100 >= threshold;
+    }
+    
+    if (beforePrevious > previous && previous < current) {
+      return (current - previous) / previous * 100 >= threshold;
+    }
+    
+    return false;
+  }
+}
+
+export default RSIStrategy;
+```
+
+## 回测引擎
+
+```javascript
+// src/backtest/backtest-engine.js
+class BacktestEngine {
+  constructor(strategy, data, initialCapital = 10000) {
+    this.strategy = strategy;
+    this.data = data;
+    this.initialCapital = initialCapital;
+    this.results = {
+      trades: [],
+      equity: [],
+      metrics: {},
+      summary: {}
+    };
+  }
+
+  run() {
+    console.log(`开始回测: ${this.strategy.name}`);
+    console.log(`数据点数量: ${this.data.length}`);
+    console.log(`初始资金: ${this.initialCapital} USDT`);
+    
+    let currentData = [];
+    
+    for (let i = 0; i < this.data.length; i++) {
+      const currentPoint = this.data[i];
+      currentData.push(currentPoint);
+
+      const signal = this.strategy.calculateSignal(currentData);
+      
+      if (signal === 'BUY') {
+        this.strategy.buy(currentPoint.close, currentPoint.timestamp, 'RSI回调买入');
+      } else if (signal === 'SELL') {
+        this.strategy.sell(currentPoint.close, currentPoint.timestamp, 'RSI回调卖出');
+      }
+
+      this.strategy.recordEquity(currentPoint.timestamp, currentPoint.close);
+    }
+
+    this.calculateMetrics();
+    this.generateSummary();
+    
+    return this.results;
+  }
+
+  calculateMetrics() {
+    const equity = this.strategy.equity.map(e => e.totalValue);
+    const returns = [];
+    
+    for (let i = 1; i < equity.length; i++) {
+      returns.push((equity[i] - equity[i-1]) / equity[i-1]);
+    }
+
+    const totalReturn = (equity[equity.length - 1] - this.initialCapital) / this.initialCapital;
+    const avgReturn = returns.length > 0 ? returns.reduce((sum, r) => sum + r, 0) / returns.length : 0;
+    const volatility = returns.length > 0 ? 
+      Math.sqrt(returns.reduce((sum, r) => sum + Math.pow(r - avgReturn, 2), 0) / returns.length) : 0;
+    
+    const tradingDays = equity.length / 24;
+    const annualizedReturn = Math.pow(1 + totalReturn, 365 / tradingDays) - 1;
+    const annualizedVolatility = volatility * Math.sqrt(24 * 365);
+    const sharpeRatio = annualizedVolatility > 0 ? annualizedReturn / annualizedVolatility : 0;
+
+    this.results.metrics = {
+      totalReturn: totalReturn * 100,
+      annualizedReturn: annualizedReturn * 100,
+      volatility: volatility * 100,
+      annualizedVolatility: annualizedVolatility * 100,
+      sharpeRatio,
+      maxDrawdown: this.calculateMaxDrawdown(equity),
+      winRate: this.calculateWinRate(),
+      profitFactor: this.calculateProfitFactor(),
+      totalTrades: this.strategy.trades.length,
+      avgTradeReturn: this.calculateAvgTradeReturn()
+    };
+  }
+
+  calculateMaxDrawdown(equity) {
+    let maxDrawdown = 0;
+    let peak = equity[0];
+
+    for (let value of equity) {
+      if (value > peak) {
+        peak = value;
+      }
+      const drawdown = (peak - value) / peak;
+      if (drawdown > maxDrawdown) {
+        maxDrawdown = drawdown;
+      }
+    }
+
+    return maxDrawdown * 100;
+  }
+
+  calculateWinRate() {
+    const profitableTrades = this.strategy.trades.filter(trade => 
+      trade.type === 'SELL' && trade.profit > 0
+    );
+    const sellTrades = this.strategy.trades.filter(trade => trade.type === 'SELL');
+    
+    return sellTrades.length > 0 ? (profitableTrades.length / sellTrades.length) * 100 : 0;
+  }
+
+  calculateProfitFactor() {
+    const profits = this.strategy.trades
+      .filter(trade => trade.type === 'SELL' && trade.profit > 0)
+      .reduce((sum, trade) => sum + trade.profit, 0);
+    
+    const losses = this.strategy.trades
+      .filter(trade => trade.type === 'SELL' && trade.profit < 0)
+      .reduce((sum, trade) => sum + Math.abs(trade.profit), 0);
+    
+    return losses > 0 ? profits / losses : 0;
+  }
+
+  calculateAvgTradeReturn() {
+    const sellTrades = this.strategy.trades.filter(trade => trade.type === 'SELL');
+    if (sellTrades.length === 0) return 0;
+    
+    const totalProfit = sellTrades.reduce((sum, trade) => sum + (trade.profit || 0), 0);
+    return totalProfit / sellTrades.length;
+  }
+
+  generateSummary() {
+    this.results.summary = {
+      strategy: this.strategy.name,
+      startDate: this.data[0]?.date,
+      endDate: this.data[this.data.length - 1]?.date,
+      initialCapital: this.initialCapital,
+      finalValue: this.strategy.equity[this.strategy.equity.length - 1]?.totalValue,
+      totalReturn: this.results.metrics.totalReturn,
+      sharpeRatio: this.results.metrics.sharpeRatio,
+      maxDrawdown: this.results.metrics.maxDrawdown,
+      totalTrades: this.results.metrics.totalTrades
+    };
+  }
+}
+
+export default BacktestEngine;
+```
+
+## 主程序示例
+
+```javascript
+// main.js
+import OKXClient from './src/data/okx-client.js';
+import RSIStrategy from './src/strategies/rsi-strategy.js';
+import BacktestEngine from './src/backtest/backtest-engine.js';
+import config from './config/config.js';
+
+async function main() {
+  try {
+    console.log('🚀 开始量化交易回测...\n');
+
+    // 1. 获取数据
+    console.log('📥 获取历史数据...');
+    const okxClient = new OKXClient();
+    const data = await okxClient.getHistoricalData(
+      config.trading.symbol,
+      config.trading.timeframe,
+      config.backtest.startDate,
+      config.backtest.endDate
+    );
+
+    console.log(`✅ 数据准备完成，共 ${data.length} 个数据点\n`);
+
+    // 2. 创建策略
+    console.log('📋 创建 RSI 回调策略...');
+    const strategy = new RSIStrategy(config.strategy.rsi);
+
+    // 3. 运行回测
+    console.log('⚡ 开始回测...');
+    const engine = new BacktestEngine(strategy, data, config.trading.initialCapital);
+    const results = engine.run();
+
+    // 4. 输出结果
+    console.log('\n📊 回测结果:');
+    console.log(`总收益率: ${results.metrics.totalReturn.toFixed(2)}%`);
+    console.log(`年化收益率: ${results.metrics.annualizedReturn.toFixed(2)}%`);
+    console.log(`夏普比率: ${results.metrics.sharpeRatio.toFixed(2)}`);
+    console.log(`最大回撤: ${results.metrics.maxDrawdown.toFixed(2)}%`);
+    console.log(`胜率: ${results.metrics.winRate.toFixed(2)}%`);
+    console.log(`总交易次数: ${results.metrics.totalTrades}`);
+
+    console.log('\n✅ 回测完成！');
+
+  } catch (error) {
+    console.error('❌ 回测失败:', error);
+  }
+}
+
+main();
+```
+
+## 策略逻辑说明
+
+### RSI 回调策略核心逻辑：
+
+1. **买入条件**：
+   - RSI 值低于 20（超卖区域）
+   - 检测到回调信号（RSI 从低点反弹超过阈值）
+
+2. **卖出条件**：
+   - RSI 值高于 80（超买区域）
+   - 检测到回调信号（RSI 从高点回落超过阈值）
+
+3. **回调检测**：
+   - 计算 RSI 的变化幅度
+   - 当变化幅度超过设定阈值时，认为出现回调
+
+### 使用方法：
+
+1. 配置 OKX API 密钥
+2. 运行 `node main.js` 开始回测
+3. 查看回测结果和性能指标
+4. 根据结果调整策略参数
+
+这个方案提供了完整的策略开发和回测框架，你可以基于此继续开发更复杂的策略。 

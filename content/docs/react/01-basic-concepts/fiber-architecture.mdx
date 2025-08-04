@@ -26,136 +26,177 @@ Fiber 是 React 16 引入的新架构，它有两个层面的含义：
 
 ### 1. Fiber 节点结构
 
+Fiber 节点是 React 16+ 的核心数据结构，每个 React 元素都会对应一个 Fiber 节点。让我们深入分析其结构：
+
 ```javascript
 // packages/react-reconciler/src/ReactFiber.js
 
 type Fiber = {
-  // 标记节点类型
-  tag: WorkTag,
+  // 标记节点类型 - 用于区分不同类型的组件
+  tag: WorkTag,  // 如 FunctionComponent(0), ClassComponent(1), HostComponent(5) 等
   
-  // 节点的唯一标识
+  // 节点的唯一标识 - 用于 React 的 diff 算法优化
   key: null | string,
   
-  // 节点的类型信息
-  elementType: any,
+  // 节点的类型信息 - 存储组件的实际类型
+  elementType: any,  // 可能是函数、类、字符串等
   
   // 节点的类型（函数组件、类组件、原生DOM等）
-  type: any,
+  type: any,  // 与 elementType 相同，但在某些情况下可能不同
   
-  // 对应的真实DOM节点
-  stateNode: any,
+  // 对应的真实DOM节点 - 只有 HostComponent 才有
+  stateNode: any,  // 对于 div 等 DOM 元素，这里存储真实的 DOM 节点
   
-  // 指向其他Fiber节点的指针
-  return: Fiber | null,    // 父节点
-  child: Fiber | null,     // 第一个子节点
-  sibling: Fiber | null,   // 下一个兄弟节点
+  // 指向其他Fiber节点的指针 - 构成 Fiber 树的关键
+  return: Fiber | null,    // 父节点 - 用于向上遍历
+  child: Fiber | null,     // 第一个子节点 - 用于向下遍历
+  sibling: Fiber | null,   // 下一个兄弟节点 - 用于横向遍历
   
-  // 指向另一个Fiber树的对应节点
-  alternate: Fiber | null,
+  // 指向另一个Fiber树的对应节点 - 双缓冲机制的核心
+  alternate: Fiber | null,  // 指向 current 树或 workInProgress 树中的对应节点
   
-  // 副作用标记
-  flags: Flags,
+  // 副作用标记 - 表示这个节点需要执行的操作
+  flags: Flags,  // 如 Placement(1), Update(2), Deletion(4) 等
   
-  // 子节点的副作用标记
-  subtreeFlags: Flags,
+  // 子节点的副作用标记 - 用于快速判断子树是否有更新
+  subtreeFlags: Flags,  // 子树的副作用标记的集合
   
-  // 删除的子节点
+  // 删除的子节点 - 存储需要删除的 Fiber 节点
   deletions: Array<Fiber> | null,
   
-  // 更新队列
-  updateQueue: mixed,
+  // 更新队列 - 存储组件的状态更新
+  updateQueue: mixed,  // 对于类组件存储 setState 调用，对于函数组件存储 useState 等
   
-  // 缓存的结果
-  memoizedState: any,
-  memoizedProps: any,
+  // 缓存的结果 - 避免重复计算
+  memoizedState: any,  // 当前的状态值
+  memoizedProps: any,  // 当前的 props 值
   
-  // 待处理的props
-  pendingProps: any,
+  // 待处理的props - 新的 props 值
+  pendingProps: any,  // 即将应用的 props
   
-  // 依赖项
+  // 依赖项 - 用于 useEffect 等 Hook
   dependencies: Dependencies | null,
   
-  // 模式
-  mode: TypeOfMode,
+  // 模式 - 渲染模式
+  mode: TypeOfMode,  // 如 ConcurrentMode(1), StrictMode(2) 等
   
-  // 优先级
-  lanes: Lanes,
-  childLanes: Lanes,
+  // 优先级 - 调度系统的核心
+  lanes: Lanes,      // 当前节点的优先级
+  childLanes: Lanes, // 子节点的最高优先级
   
-  // 过期时间
-  expirationTime: number,
+  // 过期时间 - 用于判断更新是否过期
+  expirationTime: number,  // 已废弃，现在使用 lanes
   
-  // 索引
+  // 索引 - 在同级节点中的位置
   index: number,
   
-  // ref
+  // ref - 用于获取 DOM 节点或组件实例
   ref: null | (((handle: mixed) => void) & {_stringRef: ?string}) | RefObject,
 };
 ```
 
 ### 2. workInProgress 与 current 的关系
 
+React 使用双缓冲机制来实现可中断的渲染。`current` 树代表当前已渲染的 UI，`workInProgress` 树代表正在构建的新 UI。
+
 ```javascript
 // packages/react-reconciler/src/ReactFiberWorkLoop.js
 
 function createWorkInProgress(current: Fiber, pendingProps: any): Fiber {
+  // 尝试复用现有的 workInProgress 节点
   let workInProgress = current.alternate;
   
   if (workInProgress === null) {
-    // 创建新的 workInProgress
+    // 如果没有可复用的节点，创建新的 workInProgress
     workInProgress = createFiber(
-      current.tag,
-      pendingProps,
-      current.key,
-      current.mode,
+      current.tag,        // 复用节点类型
+      pendingProps,       // 使用新的 props
+      current.key,        // 复用 key
+      current.mode,       // 复用渲染模式
     );
     
+    // 复制不可变的属性
     workInProgress.elementType = current.elementType;
     workInProgress.type = current.type;
-    workInProgress.stateNode = current.stateNode;
+    workInProgress.stateNode = current.stateNode;  // 复用 DOM 节点
     
-    // 建立双向引用
-    workInProgress.alternate = current;
-    current.alternate = workInProgress;
+    // 建立双向引用关系 - 双缓冲的核心
+    workInProgress.alternate = current;  // workInProgress 指向 current
+    current.alternate = workInProgress;  // current 指向 workInProgress
   } else {
-    // 复用现有的 workInProgress
-    workInProgress.pendingProps = pendingProps;
+    // 复用现有的 workInProgress 节点，重置可变属性
+    workInProgress.pendingProps = pendingProps;  // 更新待处理的 props
     workInProgress.type = current.type;
     
-    // 清除副作用标记
-    workInProgress.flags = NoFlags;
-    workInProgress.subtreeFlags = NoFlags;
-    workInProgress.deletions = null;
+    // 清除副作用标记 - 准备重新计算
+    workInProgress.flags = NoFlags;           // 清除当前节点的副作用
+    workInProgress.subtreeFlags = NoFlags;    // 清除子树的副作用
+    workInProgress.deletions = null;          // 清除删除列表
   }
   
-  // 复制其他属性
-  workInProgress.lanes = current.lanes;
-  workInProgress.childLanes = current.childLanes;
-  workInProgress.updateQueue = current.updateQueue;
-  workInProgress.memoizedState = current.memoizedState;
-  workInProgress.memoizedProps = current.memoizedProps;
+  // 复制需要保持的属性
+  workInProgress.lanes = current.lanes;           // 保持优先级
+  workInProgress.childLanes = current.childLanes; // 保持子节点优先级
+  workInProgress.updateQueue = current.updateQueue; // 保持更新队列
+  workInProgress.memoizedState = current.memoizedState; // 保持当前状态
+  workInProgress.memoizedProps = current.memoizedProps; // 保持当前 props
   
   return workInProgress;
 }
 ```
 
-### 3. 双缓冲机制
+#### 双缓冲机制流程图
+
+<Mermaid
+  chart="
+graph LR;
+    A1[App Fiber] --> B1[Header Fiber];
+    A1 --> C1[Content Fiber];
+    C1 --> D1[Button Fiber];
+    C1 --> E1[Text Fiber];
+    
+    A2[App Fiber] --> B2[Header Fiber];
+    A2 --> C2[Content Fiber];
+    C2 --> D2[Button Fiber];
+    C2 --> E2[Text Fiber];
+    
+    A1 -.->|alternate| A2;
+    B1 -.->|alternate| B2;
+    C1 -.->|alternate| C2;
+    D1 -.->|alternate| D2;
+    E1 -.->|alternate| E2;
+    
+    F[开始渲染] --> G[创建 workInProgress];
+    G --> H[遍历 workInProgress 树];
+    H --> I{渲染完成?};
+    I -->|否| H;
+    I -->|是| J[提交 workInProgress];
+    J --> K[workInProgress 成为新的 current];
+    K --> L[渲染完成];"
+/>
+
+### 3. 工作单元处理机制
+
+React 将渲染工作分解为小的单元，每个 Fiber 节点就是一个工作单元。通过 `performUnitOfWork` 和 `completeUnitOfWork` 来处理这些工作单元。
 
 ```javascript
 // packages/react-reconciler/src/ReactFiberWorkLoop.js
 
 function performUnitOfWork(unitOfWork: Fiber): Fiber | null {
+  // 获取对应的 current 节点，用于 diff 算法
   const current = unitOfWork.alternate;
   
-  // 开始工作
+  // 开始处理当前工作单元 - 这是渲染的核心逻辑
   let next = beginWork(current, unitOfWork, subtreeRenderLanes);
+  
+  // 更新 memoizedProps - 将 pendingProps 应用到 memoizedProps
   unitOfWork.memoizedProps = unitOfWork.pendingProps;
   
   if (next === null) {
-    // 没有子节点，完成当前节点
+    // 没有子节点，当前节点处理完成，进入完成阶段
     completeUnitOfWork(unitOfWork);
   } else {
-    // 继续处理子节点
+    // 有子节点，继续处理下一个工作单元
     workInProgress = next;
   }
   
@@ -166,117 +207,205 @@ function completeUnitOfWork(unitOfWork: Fiber): void {
   let completedWork = unitOfWork;
   
   do {
+    // 获取对应的 current 节点和父节点
     const current = completedWork.alternate;
     const returnFiber = completedWork.return;
     
-    // 完成当前节点的工作
+    // 完成当前节点的工作 - 创建 DOM 节点、绑定事件等
     completeWork(current, completedWork, subtreeRenderLanes);
     
-    // 收集副作用
+    // 收集副作用 - 将当前节点的副作用向上冒泡到父节点
     const siblingFiber = completedWork.sibling;
     if (siblingFiber !== null) {
-      // 处理兄弟节点
+      // 如果有兄弟节点，处理兄弟节点
       workInProgress = siblingFiber;
       return;
     }
     
-    // 向上冒泡
+    // 没有兄弟节点，向上冒泡到父节点
     completedWork = returnFiber;
     workInProgress = completedWork;
-  } while (completedWork !== null);
+  } while (completedWork !== null);  // 直到回到根节点
 }
 ```
 
+#### 工作单元处理流程图
+
+<Mermaid
+  chart="
+graph LR;
+    A[开始工作循环] --> B[获取工作单元];
+    B --> C[performUnitOfWork];
+    C --> D{有子节点?};
+    D -->|是| E[处理子节点];
+    D -->|否| F[completeUnitOfWork];
+    E --> G[继续下一个工作单元];
+    F --> H{有兄弟节点?};
+    H -->|是| I[处理兄弟节点];
+    H -->|否| J[向上冒泡];
+    I --> G;
+    J --> K{到达根节点?};
+    K -->|否| J;
+    K -->|是| L[工作完成];
+    G --> M{还有工作单元?};
+    M -->|是| B;
+    M -->|否| L;
+    
+    N[开始工作] --> O[创建子 Fiber];
+    O --> P[协调子节点];
+    P --> Q[返回第一个子节点];
+    
+    R[完成工作] --> S[创建 DOM 节点];
+    S --> T[绑定事件];
+    T --> U[收集副作用];
+    U --> V[向上冒泡];"
+/>
+
 ### 4. Fiber 树的构建过程
+
+Fiber 树的构建过程分为三个阶段：准备阶段、工作循环阶段和提交阶段。这里我们重点分析同步渲染的工作循环。
 
 ```javascript
 // packages/react-reconciler/src/ReactFiberWorkLoop.js
 
 function renderRootSync(root: FiberRoot, lanes: Lanes) {
-  // 准备 workInProgress
+  // 准备 workInProgress 树 - 创建或复用 Fiber 节点
   prepareFreshStack(root, lanes);
   
   do {
     try {
+      // 执行同步工作循环 - 这是渲染的核心
       workLoopSync();
       break;
     } catch (error) {
-      // 错误处理
+      // 错误处理 - 捕获渲染过程中的错误
       handleError(root, error);
     }
-  } while (true);
+  } while (true);  // 如果出错会重试
 }
 
 function workLoopSync() {
+  // 持续处理工作单元，直到所有工作完成
   while (workInProgress !== null) {
+    // 处理当前工作单元，返回下一个要处理的工作单元
     performUnitOfWork(workInProgress);
   }
 }
 
 function performUnitOfWork(unitOfWork: Fiber): void {
+  // 获取对应的 current 节点，用于 diff 算法
   const current = unitOfWork.alternate;
   
-  // 开始工作
+  // 开始处理当前工作单元 - 协调子节点
   let next = beginWork(current, unitOfWork, subtreeRenderLanes);
+  
+  // 更新 memoizedProps - 将新的 props 应用到当前节点
   unitOfWork.memoizedProps = unitOfWork.pendingProps;
   
   if (next === null) {
-    // 完成当前节点
+    // 没有子节点，完成当前节点的工作
     completeUnitOfWork(unitOfWork);
   } else {
-    // 继续处理子节点
+    // 有子节点，继续处理第一个子节点
     workInProgress = next;
   }
 }
 ```
 
+#### Fiber 树构建流程图
+
+<Mermaid
+  chart="
+graph LR;
+    A[renderRootSync] --> B[prepareFreshStack];
+    B --> C[创建 workInProgress 树];
+    C --> D[设置 workInProgress 为根节点];
+    
+    E[workLoopSync] --> F{workInProgress 存在?};
+    F -->|是| G[performUnitOfWork];
+    F -->|否| H[工作完成];
+    G --> I[beginWork 阶段];
+    I --> J{有子节点?};
+    J -->|是| K[处理子节点];
+    J -->|否| L[completeUnitOfWork];
+    K --> F;
+    L --> M{有兄弟节点?};
+    M -->|是| N[处理兄弟节点];
+    M -->|否| O[向上冒泡];
+    N --> F;
+    O --> P{到达根节点?};
+    P -->|否| O;
+    P -->|是| H;
+    
+    Q[开始工作] --> R[获取 current 节点];
+    R --> S[根据节点类型处理];
+    S --> T[协调子节点];
+    T --> U[返回第一个子节点];
+    
+    V[完成工作] --> W[创建 DOM 节点];
+    W --> X[绑定事件处理器];
+    X --> Y[收集副作用];
+    Y --> Z[向上冒泡副作用];"
+/>
+
 ### 5. 节点间的关系
+
+Fiber 节点通过 `return`、`child`、`sibling` 三个指针构建树形结构。这些关系对于遍历和操作 Fiber 树至关重要。
 
 ```javascript
 // packages/react-reconciler/src/ReactFiber.js
 
-// 父节点关系
+// 获取宿主父节点 - 用于确定 DOM 操作的插入位置
 function getHostParentFiber(fiber: Fiber): Fiber {
-  let parent = fiber.return;
+  let parent = fiber.return;  // 从当前节点开始向上遍历
   
   while (parent !== null) {
+    // 寻找最近的宿主组件（DOM 节点）或根节点
     if (isHostComponent(parent) || isHostRoot(parent)) {
-      return parent;
+      return parent;  // 找到宿主父节点
     }
-    parent = parent.return;
+    parent = parent.return;  // 继续向上遍历
   }
   
-  return null;
+  return null;  // 没有找到宿主父节点
 }
 
-// 子节点关系
+// 获取宿主兄弟节点 - 用于确定 DOM 操作的参考节点
 function getHostSibling(fiber: Fiber): Fiber | null {
   let node = fiber;
   
   siblings: while (true) {
+    // 寻找兄弟节点
     while (node.sibling === null) {
+      // 没有兄弟节点，向上查找
       if (node.return === null || isHostComponent(node.return)) {
-        return null;
+        return null;  // 到达根节点或宿主组件，没有兄弟节点
       }
-      node = node.return;
+      node = node.return;  // 向上遍历
     }
     
+    // 找到兄弟节点，设置其父节点引用
     node.sibling.return = node.return;
-    node = node.sibling;
+    node = node.sibling;  // 移动到兄弟节点
     
+    // 寻找宿主节点（DOM 节点或文本节点）
     while (node.tag !== HostComponent && node.tag !== HostText) {
       if (node.flags & Placement) {
+        // 如果节点需要插入，跳过它
         continue siblings;
       }
       
       if (node.child === null || node.tag === HostPortal) {
+        // 没有子节点或是 Portal，继续寻找兄弟节点
         continue siblings;
       } else {
+        // 有子节点，向下遍历
         node.child.return = node;
         node = node.child;
       }
     }
     
+    // 找到宿主节点且不需要插入，返回其 DOM 节点
     if (!(node.flags & Placement)) {
       return node.stateNode;
     }
@@ -284,27 +413,60 @@ function getHostSibling(fiber: Fiber): Fiber | null {
 }
 ```
 
+
+
 ## 🎯 实际应用示例
 
 ### 1. Fiber 树的遍历
 
+理解 Fiber 树的遍历对于调试和性能分析非常重要。以下是深度优先遍历的实现：
+
 ```javascript
-// 深度优先遍历 Fiber 树
+// 深度优先遍历 Fiber 树 - 模拟 React 的工作循环
 function traverseFiberTree(fiber) {
   if (!fiber) return;
   
-  // 处理当前节点
-  console.log('Processing:', fiber.type);
+  // 处理当前节点 - 相当于 beginWork 阶段
+  console.log('Processing:', fiber.type, {
+    tag: fiber.tag,
+    key: fiber.key,
+    flags: fiber.flags,
+    memoizedState: fiber.memoizedState
+  });
   
-  // 遍历子节点
+  // 遍历子节点 - 深度优先
   let child = fiber.child;
   while (child) {
-    traverseFiberTree(child);
-    child = child.sibling;
+    traverseFiberTree(child);  // 递归处理子节点
+    child = child.sibling;     // 处理兄弟节点
+  }
+  
+  // 完成当前节点 - 相当于 completeWork 阶段
+  console.log('Completed:', fiber.type);
+}
+
+// 广度优先遍历 Fiber 树
+function traverseFiberTreeBFS(root) {
+  if (!root) return;
+  
+  const queue = [root];
+  
+  while (queue.length > 0) {
+    const fiber = queue.shift();
+    
+    // 处理当前节点
+    console.log('Processing:', fiber.type);
+    
+    // 将子节点加入队列
+    let child = fiber.child;
+    while (child) {
+      queue.push(child);
+      child = child.sibling;
+    }
   }
 }
 
-// 使用示例
+// 使用示例 - 在开发环境中调试 Fiber 树
 function MyComponent() {
   const [count, setCount] = useState(0);
   
@@ -312,7 +474,10 @@ function MyComponent() {
     // 在开发环境中可以访问 Fiber 树
     if (__DEV__) {
       const fiber = getCurrentFiber();
+      console.log('=== Fiber Tree Traversal ===');
       traverseFiberTree(fiber);
+      console.log('=== BFS Traversal ===');
+      traverseFiberTreeBFS(fiber);
     }
   }, []);
   
@@ -327,15 +492,56 @@ function MyComponent() {
 }
 ```
 
+#### Fiber 树遍历流程图
+
+<Mermaid
+  chart="
+    graph LR;
+    A[开始遍历] --> B[处理当前节点];
+    B --> C{有子节点?};
+    C -->|是| D[处理第一个子节点];
+    C -->|否| E[完成当前节点];
+    D --> F{有兄弟节点?};
+    F -->|是| G[处理兄弟节点];
+    F -->|否| H[向上返回];
+    G --> B;
+    H --> I{到达根节点?};
+    I -->|否| H;
+    I -->|是| J[遍历完成];
+    E --> F;
+    
+    K[开始遍历] --> L[将根节点加入队列];
+    L --> M{队列不为空?};
+    M -->|是| N[取出队首节点];
+    M -->|否| O[遍历完成];
+    N --> P[处理当前节点];
+    P --> Q[将所有子节点加入队列];
+    Q --> M;
+    
+    R[App] --> S[Header];
+    R --> T[Content];
+    R --> U[Footer];
+    S --> V[Logo];
+    S --> W[Nav];
+    T --> X[Article];
+    T --> Y[Sidebar];
+    
+    Z[DFS: App → Header → Logo → Nav → Content → Article → Sidebar → Footer];
+    AA[BFS: App → Header, Content, Footer → Logo, Nav, Article, Sidebar];"
+/>
+
 ### 2. 自定义 Hook 中的 Fiber 访问
 
+在开发环境中，我们可以通过自定义 Hook 来访问和分析 Fiber 节点，这对于调试和性能分析非常有用：
+
 ```javascript
-// 自定义 Hook 获取当前 Fiber
+// 自定义 Hook 获取当前 Fiber 节点
 function useCurrentFiber() {
   const [fiber, setFiber] = useState(null);
   
   useEffect(() => {
     if (__DEV__) {
+      // 获取当前组件的 Fiber 节点
       const currentFiber = getCurrentFiber();
       setFiber(currentFiber);
     }
@@ -344,51 +550,281 @@ function useCurrentFiber() {
   return fiber;
 }
 
-// 使用示例
+// 自定义 Hook 分析 Fiber 树结构
+function useFiberAnalysis() {
+  const [analysis, setAnalysis] = useState(null);
+  
+  useEffect(() => {
+    if (__DEV__) {
+      const fiber = getCurrentFiber();
+      if (fiber) {
+        const result = analyzeFiberTree(fiber);
+        setAnalysis(result);
+      }
+    }
+  }, []);
+  
+  return analysis;
+}
+
+// 分析 Fiber 树的辅助函数
+function analyzeFiberTree(fiber) {
+  const analysis = {
+    totalNodes: 0,
+    componentTypes: new Map(),
+    depth: 0,
+    maxDepth: 0,
+    updateFlags: new Set()
+  };
+  
+  function traverse(node, depth = 0) {
+    if (!node) return;
+    
+    analysis.totalNodes++;
+    analysis.maxDepth = Math.max(analysis.maxDepth, depth);
+    
+    // 统计组件类型
+    const type = node.type?.name || node.type || 'Unknown';
+    analysis.componentTypes.set(type, (analysis.componentTypes.get(type) || 0) + 1);
+    
+    // 统计副作用标记
+    if (node.flags) {
+      analysis.updateFlags.add(node.flags);
+    }
+    
+    // 遍历子节点
+    let child = node.child;
+    while (child) {
+      traverse(child, depth + 1);
+      child = child.sibling;
+    }
+  }
+  
+  traverse(fiber);
+  return analysis;
+}
+
+// 使用示例 - 调试组件
 function DebugComponent() {
   const fiber = useCurrentFiber();
+  const analysis = useFiberAnalysis();
   
   useEffect(() => {
     if (fiber) {
+      console.log('=== Fiber Node Info ===');
       console.log('Fiber info:', {
-        type: fiber.type,
+        type: fiber.type?.name || fiber.type,
         tag: fiber.tag,
         key: fiber.key,
         memoizedState: fiber.memoizedState,
         pendingProps: fiber.pendingProps,
+        flags: fiber.flags,
+        lanes: fiber.lanes
       });
     }
-  }, [fiber]);
+    
+    if (analysis) {
+      console.log('=== Fiber Tree Analysis ===');
+      console.log('Total nodes:', analysis.totalNodes);
+      console.log('Max depth:', analysis.maxDepth);
+      console.log('Component types:', Object.fromEntries(analysis.componentTypes));
+      console.log('Update flags:', Array.from(analysis.updateFlags));
+    }
+  }, [fiber, analysis]);
   
-  return <div>Debug Component</div>;
+  return (
+    <div style={{ padding: '10px', border: '1px solid #ccc' }}>
+      <h3>Fiber Debug Info</h3>
+      {fiber && (
+        <div>
+          <p><strong>Type:</strong> {fiber.type?.name || fiber.type}</p>
+          <p><strong>Tag:</strong> {fiber.tag}</p>
+          <p><strong>Key:</strong> {fiber.key}</p>
+          <p><strong>Flags:</strong> {fiber.flags}</p>
+        </div>
+      )}
+      {analysis && (
+        <div>
+          <p><strong>Total Nodes:</strong> {analysis.totalNodes}</p>
+          <p><strong>Max Depth:</strong> {analysis.maxDepth}</p>
+        </div>
+      )}
+    </div>
+  );
 }
 ```
 
+#### Fiber 调试工具流程图
+
+<Mermaid
+  chart="
+graph LR;
+    A[useCurrentFiber] --> B[获取当前 Fiber];
+    C[useFiberAnalysis] --> D[分析 Fiber 树];
+    E[DebugComponent] --> F[显示调试信息];
+    
+    G[开始分析] --> H[遍历 Fiber 树];
+    H --> I[统计节点数量];
+    I --> J[统计组件类型];
+    J --> K[统计副作用标记];
+    K --> L[计算最大深度];
+    L --> M[生成分析报告];
+    
+    N[Fiber 节点信息] --> N1[类型、标签、键值];
+    N --> N2[状态、属性、标记];
+    
+    O[树结构分析] --> O1[总节点数];
+    O --> O2[最大深度];
+    O --> O3[组件类型分布];
+    O --> O4[副作用标记];"
+/>
+
 ### 3. 性能监控
 
+通过监控 Fiber 树的更新，我们可以分析应用的性能瓶颈和优化机会：
+
 ```javascript
-// 监控 Fiber 树的更新
+// 监控 Fiber 树的更新频率
 function useFiberMonitor() {
   const [updateCount, setUpdateCount] = useState(0);
+  const [updateHistory, setUpdateHistory] = useState([]);
   
   useEffect(() => {
     if (__DEV__) {
+      // 保存原始的 performUnitOfWork 函数
       const originalPerformUnitOfWork = performUnitOfWork;
       
+      // 重写 performUnitOfWork 函数来监控更新
       performUnitOfWork = function(unitOfWork) {
+        const startTime = performance.now();
+        
+        // 调用原始函数
+        const result = originalPerformUnitOfWork.call(this, unitOfWork);
+        
+        const endTime = performance.now();
+        const duration = endTime - startTime;
+        
+        // 记录更新信息
         setUpdateCount(prev => prev + 1);
-        return originalPerformUnitOfWork.call(this, unitOfWork);
+        setUpdateHistory(prev => [...prev, {
+          type: unitOfWork.type?.name || unitOfWork.type,
+          duration,
+          timestamp: Date.now(),
+          flags: unitOfWork.flags
+        }]);
+        
+        return result;
       };
       
+      // 清理函数 - 恢复原始函数
       return () => {
         performUnitOfWork = originalPerformUnitOfWork;
       };
     }
   }, []);
   
-  return updateCount;
+  return { updateCount, updateHistory };
+}
+
+// 性能分析 Hook
+function usePerformanceAnalysis() {
+  const [metrics, setMetrics] = useState({
+    totalUpdates: 0,
+    averageDuration: 0,
+    slowestUpdate: null,
+    updateByType: new Map()
+  });
+  
+  const { updateHistory } = useFiberMonitor();
+  
+  useEffect(() => {
+    if (updateHistory.length > 0) {
+      const totalDuration = updateHistory.reduce((sum, update) => sum + update.duration, 0);
+      const averageDuration = totalDuration / updateHistory.length;
+      const slowestUpdate = updateHistory.reduce((slowest, update) => 
+        update.duration > slowest.duration ? update : slowest
+      );
+      
+      // 按类型统计更新
+      const updateByType = new Map();
+      updateHistory.forEach(update => {
+        const type = update.type;
+        if (!updateByType.has(type)) {
+          updateByType.set(type, []);
+        }
+        updateByType.get(type).push(update);
+      });
+      
+      setMetrics({
+        totalUpdates: updateHistory.length,
+        averageDuration,
+        slowestUpdate,
+        updateByType
+      });
+    }
+  }, [updateHistory]);
+  
+  return metrics;
+}
+
+// 使用示例 - 性能监控组件
+function PerformanceMonitor() {
+  const { updateCount } = useFiberMonitor();
+  const metrics = usePerformanceAnalysis();
+  
+  return (
+    <div style={{ padding: '10px', border: '1px solid #orange', backgroundColor: '#fff3cd' }}>
+      <h3>Performance Monitor</h3>
+      <div>
+        <p><strong>Total Updates:</strong> {updateCount}</p>
+        <p><strong>Average Duration:</strong> {metrics.averageDuration.toFixed(2)}ms</p>
+        {metrics.slowestUpdate && (
+          <p><strong>Slowest Update:</strong> {metrics.slowestUpdate.type} ({metrics.slowestUpdate.duration.toFixed(2)}ms)</p>
+        )}
+      </div>
+      
+      {metrics.updateByType.size > 0 && (
+        <div>
+          <h4>Updates by Type:</h4>
+          {Array.from(metrics.updateByType.entries()).map(([type, updates]) => (
+            <div key={type}>
+              <strong>{type}:</strong> {updates.length} updates
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 ```
+
+#### 性能监控流程图
+
+<Mermaid
+  chart="
+graph LR;
+    A[useFiberMonitor] --> B[重写 performUnitOfWork];
+    C[usePerformanceAnalysis] --> D[分析更新历史];
+    E[PerformanceMonitor] --> F[显示性能指标];
+    
+    G[更新频率] --> G1[总更新次数];
+    G --> G2[平均更新时长];
+    
+    H[性能瓶颈] --> H1[最慢更新];
+    H --> H2[按类型统计];
+    
+    I[实时监控] --> I1[更新历史];
+    I --> I2[性能趋势];
+    
+    J[高频更新组件] --> J1[使用 React.memo];
+    J --> J2[优化依赖项];
+    
+    K[慢速更新] --> K1[拆分组件];
+    K --> K2[使用 useMemo];
+    
+    K --> L[内存泄漏] --> L1[检查 useEffect];
+    L --> L2[清理副作用];"
+/>
 
 ## 🚀 性能优化技巧
 
@@ -471,18 +907,31 @@ function BadListComponent({ items }) {
 
 ## 📝 总结
 
-Fiber 架构通过以下机制实现并发渲染：
+Fiber 架构是 React 16+ 的核心创新，通过以下机制实现并发渲染：
 
-1. **双缓冲机制**：current 树和 workInProgress 树交替使用
-2. **可中断渲染**：通过时间切片实现渲染的可中断性
-3. **优先级调度**：不同更新有不同的优先级
-4. **副作用收集**：在渲染过程中收集副作用，在提交阶段统一执行
+1. **双缓冲机制**：current 树和 workInProgress 树交替使用，确保渲染过程的可中断性
+2. **可中断渲染**：通过时间切片实现渲染的可中断性，避免长时间阻塞主线程
+3. **优先级调度**：不同更新有不同的优先级，确保用户交互的响应性
+4. **副作用收集**：在渲染过程中收集副作用，在提交阶段统一执行，保证一致性
+
+
+
+### 理解 Fiber 架构的价值
 
 理解 Fiber 架构有助于我们：
-- 更好地理解 React 的渲染机制
-- 编写更高效的 React 组件
-- 进行性能优化
-- 调试 React 应用
+
+- **更好地理解 React 的渲染机制**：从源码层面理解 React 如何工作
+- **编写更高效的 React 组件**：避免常见的性能陷阱
+- **进行性能优化**：利用 Fiber 架构的特性进行针对性优化
+- **调试 React 应用**：使用 Fiber 调试工具快速定位问题
+
+### 关键概念回顾
+
+1. **Fiber 节点**：React 工作的最小单位，包含组件的所有信息
+2. **双缓冲**：current 和 workInProgress 两棵树交替使用
+3. **工作循环**：beginWork 和 completeWork 两个阶段
+4. **副作用**：DOM 操作、事件绑定等需要在提交阶段执行的操作
+5. **优先级**：不同更新有不同的优先级，确保用户交互的响应性
 
 ---
 

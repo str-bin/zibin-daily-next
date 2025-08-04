@@ -1,0 +1,598 @@
+---
+title: 量化交易编程指南 - Node.js
+description: 使用 Node.js 进行量化交易开发，包括数据处理、策略实现和回测框架
+---
+
+# 量化交易编程指南 - Node.js
+
+## 为什么选择 Node.js？
+
+Node.js 在量化交易中具有以下优势：
+
+- **高性能**：V8 引擎，适合数据处理
+- **丰富的生态**：npm 包管理，大量金融相关库
+- **异步处理**：非阻塞 I/O，适合实时数据处理
+- **跨平台**：Windows、macOS、Linux 都支持
+- **社区活跃**：持续更新和维护
+
+## 环境搭建
+
+### 1. 安装 Node.js
+
+```bash
+# 使用 nvm 安装 Node.js
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.0/install.sh | bash
+nvm install 18
+nvm use 18
+
+# 验证安装
+node --version
+npm --version
+```
+
+### 2. 项目初始化
+
+```bash
+mkdir quant-trading-project
+cd quant-trading-project
+npm init -y
+
+# 安装核心依赖
+npm install axios lodash moment technicalindicators
+npm install --save-dev jest nodemon
+```
+
+## 核心库介绍
+
+### 数据处理库
+
+#### axios - HTTP 请求
+```javascript
+const axios = require('axios');
+
+// 获取股票数据
+async function getStockData(symbol) {
+  try {
+    const response = await axios.get(`https://api.example.com/stocks/${symbol}`);
+    return response.data;
+  } catch (error) {
+    console.error('获取数据失败:', error);
+  }
+}
+```
+
+#### lodash - 数据处理
+```javascript
+const _ = require('lodash');
+
+// 数据清洗和转换
+function cleanData(rawData) {
+  return _.chain(rawData)
+    .filter(item => item.price > 0)
+    .map(item => ({
+      date: new Date(item.timestamp),
+      price: parseFloat(item.price),
+      volume: parseInt(item.volume)
+    }))
+    .value();
+}
+```
+
+### 技术指标库
+
+#### technicalindicators - 技术分析
+```javascript
+const { SMA, RSI, MACD } = require('technicalindicators');
+
+// 计算移动平均线
+function calculateSMA(prices, period) {
+  return SMA.calculate({ period, values: prices });
+}
+
+// 计算 RSI
+function calculateRSI(prices, period = 14) {
+  return RSI.calculate({ period, values: prices });
+}
+
+// 计算 MACD
+function calculateMACD(prices) {
+  return MACD.calculate({
+    values: prices,
+    fastPeriod: 12,
+    slowPeriod: 26,
+    signalPeriod: 9
+  });
+}
+```
+
+## 数据处理模块
+
+### 1. 数据获取
+
+```javascript
+// data-fetcher.js
+const axios = require('axios');
+const moment = require('moment');
+
+class DataFetcher {
+  constructor(apiKey) {
+    this.apiKey = apiKey;
+    this.baseUrl = 'https://api.example.com';
+  }
+
+  async getHistoricalData(symbol, startDate, endDate) {
+    try {
+      const response = await axios.get(`${this.baseUrl}/historical`, {
+        params: {
+          symbol,
+          start_date: moment(startDate).format('YYYY-MM-DD'),
+          end_date: moment(endDate).format('YYYY-MM-DD'),
+          api_key: this.apiKey
+        }
+      });
+      return this.processData(response.data);
+    } catch (error) {
+      console.error('获取历史数据失败:', error);
+      return [];
+    }
+  }
+
+  processData(rawData) {
+    return rawData.map(item => ({
+      date: new Date(item.date),
+      open: parseFloat(item.open),
+      high: parseFloat(item.high),
+      low: parseFloat(item.low),
+      close: parseFloat(item.close),
+      volume: parseInt(item.volume)
+    }));
+  }
+}
+
+module.exports = DataFetcher;
+```
+
+### 2. 数据清洗
+
+```javascript
+// data-cleaner.js
+const _ = require('lodash');
+
+class DataCleaner {
+  static removeOutliers(data, threshold = 3) {
+    const prices = data.map(d => d.close);
+    const mean = _.mean(prices);
+    const std = Math.sqrt(_.sum(prices.map(p => Math.pow(p - mean, 2))) / prices.length);
+    
+    return data.filter(item => {
+      const zScore = Math.abs((item.close - mean) / std);
+      return zScore <= threshold;
+    });
+  }
+
+  static fillMissingData(data) {
+    return data.map((item, index) => {
+      if (index === 0) return item;
+      
+      const prev = data[index - 1];
+      if (!item.close && prev.close) {
+        return { ...item, close: prev.close };
+      }
+      return item;
+    });
+  }
+
+  static validateData(data) {
+    return data.every(item => 
+      item.date && 
+      item.close > 0 && 
+      item.volume >= 0 &&
+      item.high >= item.low
+    );
+  }
+}
+
+module.exports = DataCleaner;
+```
+
+## 策略实现
+
+### 1. 基础策略类
+
+```javascript
+// base-strategy.js
+class BaseStrategy {
+  constructor(name, parameters = {}) {
+    this.name = name;
+    this.parameters = parameters;
+    this.positions = [];
+    this.cash = 100000; // 初始资金
+  }
+
+  // 计算信号
+  calculateSignal(data) {
+    throw new Error('子类必须实现 calculateSignal 方法');
+  }
+
+  // 执行交易
+  executeTrade(signal, price, timestamp) {
+    if (signal === 'BUY' && this.cash > 0) {
+      const shares = Math.floor(this.cash / price);
+      if (shares > 0) {
+        this.positions.push({
+          type: 'BUY',
+          shares,
+          price,
+          timestamp,
+          value: shares * price
+        });
+        this.cash -= shares * price;
+      }
+    } else if (signal === 'SELL' && this.positions.length > 0) {
+      const position = this.positions.pop();
+      const profit = (price - position.price) * position.shares;
+      this.cash += position.value + profit;
+    }
+  }
+
+  // 获取当前价值
+  getCurrentValue(currentPrice) {
+    const positionValue = this.positions.reduce((sum, pos) => 
+      sum + (pos.shares * currentPrice), 0
+    );
+    return this.cash + positionValue;
+  }
+}
+
+module.exports = BaseStrategy;
+```
+
+### 2. 移动平均线策略
+
+```javascript
+// ma-strategy.js
+const BaseStrategy = require('./base-strategy');
+const { SMA } = require('technicalindicators');
+
+class MovingAverageStrategy extends BaseStrategy {
+  constructor(shortPeriod = 10, longPeriod = 20) {
+    super('Moving Average Crossover', { shortPeriod, longPeriod });
+  }
+
+  calculateSignal(data) {
+    if (data.length < this.parameters.longPeriod) {
+      return 'HOLD';
+    }
+
+    const prices = data.map(d => d.close);
+    const shortMA = SMA.calculate({
+      period: this.parameters.shortPeriod,
+      values: prices
+    });
+    const longMA = SMA.calculate({
+      period: this.parameters.longPeriod,
+      values: prices
+    });
+
+    if (shortMA.length < 2 || longMA.length < 2) {
+      return 'HOLD';
+    }
+
+    const currentShort = shortMA[shortMA.length - 1];
+    const previousShort = shortMA[shortMA.length - 2];
+    const currentLong = longMA[longMA.length - 1];
+    const previousLong = longMA[longMA.length - 2];
+
+    // 金叉：短期均线上穿长期均线
+    if (previousShort <= previousLong && currentShort > currentLong) {
+      return 'BUY';
+    }
+    // 死叉：短期均线下穿长期均线
+    else if (previousShort >= previousLong && currentShort < currentLong) {
+      return 'SELL';
+    }
+
+    return 'HOLD';
+  }
+}
+
+module.exports = MovingAverageStrategy;
+```
+
+### 3. RSI 策略
+
+```javascript
+// rsi-strategy.js
+const BaseStrategy = require('./base-strategy');
+const { RSI } = require('technicalindicators');
+
+class RSIStrategy extends BaseStrategy {
+  constructor(period = 14, oversold = 30, overbought = 70) {
+    super('RSI Strategy', { period, oversold, overbought });
+  }
+
+  calculateSignal(data) {
+    if (data.length < this.parameters.period + 1) {
+      return 'HOLD';
+    }
+
+    const prices = data.map(d => d.close);
+    const rsiValues = RSI.calculate({
+      period: this.parameters.period,
+      values: prices
+    });
+
+    if (rsiValues.length < 2) {
+      return 'HOLD';
+    }
+
+    const currentRSI = rsiValues[rsiValues.length - 1];
+    const previousRSI = rsiValues[rsiValues.length - 2];
+
+    // 超卖反弹
+    if (previousRSI < this.parameters.oversold && 
+        currentRSI > this.parameters.oversold) {
+      return 'BUY';
+    }
+    // 超买回落
+    else if (previousRSI > this.parameters.overbought && 
+             currentRSI < this.parameters.overbought) {
+      return 'SELL';
+    }
+
+    return 'HOLD';
+  }
+}
+
+module.exports = RSIStrategy;
+```
+
+## 回测框架
+
+### 1. 回测引擎
+
+```javascript
+// backtest-engine.js
+const moment = require('moment');
+
+class BacktestEngine {
+  constructor(strategy, data, initialCapital = 100000) {
+    this.strategy = strategy;
+    this.data = data;
+    this.initialCapital = initialCapital;
+    this.results = {
+      trades: [],
+      equity: [],
+      returns: [],
+      metrics: {}
+    };
+  }
+
+  run() {
+    let currentData = [];
+    
+    for (let i = 0; i < this.data.length; i++) {
+      const currentPoint = this.data[i];
+      currentData.push(currentPoint);
+
+      // 计算信号
+      const signal = this.strategy.calculateSignal(currentData);
+      
+      // 执行交易
+      if (signal !== 'HOLD') {
+        this.strategy.executeTrade(signal, currentPoint.close, currentPoint.date);
+        this.results.trades.push({
+          date: currentPoint.date,
+          signal,
+          price: currentPoint.close,
+          value: this.strategy.getCurrentValue(currentPoint.close)
+        });
+      }
+
+      // 记录权益曲线
+      this.results.equity.push({
+        date: currentPoint.date,
+        value: this.strategy.getCurrentValue(currentPoint.close)
+      });
+    }
+
+    this.calculateMetrics();
+    return this.results;
+  }
+
+  calculateMetrics() {
+    const equity = this.results.equity.map(e => e.value);
+    const returns = [];
+    
+    for (let i = 1; i < equity.length; i++) {
+      returns.push((equity[i] - equity[i-1]) / equity[i-1]);
+    }
+
+    this.results.returns = returns;
+    
+    // 计算关键指标
+    const totalReturn = (equity[equity.length - 1] - this.initialCapital) / this.initialCapital;
+    const avgReturn = returns.reduce((sum, r) => sum + r, 0) / returns.length;
+    const volatility = Math.sqrt(returns.reduce((sum, r) => sum + Math.pow(r - avgReturn, 2), 0) / returns.length);
+    const sharpeRatio = avgReturn / volatility * Math.sqrt(252); // 年化夏普比率
+
+    this.results.metrics = {
+      totalReturn: totalReturn * 100,
+      avgReturn: avgReturn * 100,
+      volatility: volatility * 100,
+      sharpeRatio,
+      maxDrawdown: this.calculateMaxDrawdown(equity),
+      totalTrades: this.results.trades.length
+    };
+  }
+
+  calculateMaxDrawdown(equity) {
+    let maxDrawdown = 0;
+    let peak = equity[0];
+
+    for (let value of equity) {
+      if (value > peak) {
+        peak = value;
+      }
+      const drawdown = (peak - value) / peak;
+      if (drawdown > maxDrawdown) {
+        maxDrawdown = drawdown;
+      }
+    }
+
+    return maxDrawdown * 100;
+  }
+}
+
+module.exports = BacktestEngine;
+```
+
+## 使用示例
+
+### 完整回测示例
+
+```javascript
+// example.js
+const DataFetcher = require('./data-fetcher');
+const DataCleaner = require('./data-cleaner');
+const MovingAverageStrategy = require('./ma-strategy');
+const BacktestEngine = require('./backtest-engine');
+
+async function runBacktest() {
+  try {
+    // 1. 获取数据
+    const fetcher = new DataFetcher('your-api-key');
+    const rawData = await fetcher.getHistoricalData('AAPL', '2023-01-01', '2023-12-31');
+    
+    // 2. 数据清洗
+    const cleanData = DataCleaner.removeOutliers(rawData);
+    const validatedData = DataCleaner.fillMissingData(cleanData);
+    
+    if (!DataCleaner.validateData(validatedData)) {
+      throw new Error('数据验证失败');
+    }
+
+    // 3. 创建策略
+    const strategy = new MovingAverageStrategy(10, 20);
+    
+    // 4. 运行回测
+    const engine = new BacktestEngine(strategy, validatedData, 100000);
+    const results = engine.run();
+
+    // 5. 输出结果
+    console.log('回测结果:');
+    console.log(`总收益率: ${results.metrics.totalReturn.toFixed(2)}%`);
+    console.log(`年化收益率: ${(results.metrics.avgReturn * 252).toFixed(2)}%`);
+    console.log(`夏普比率: ${results.metrics.sharpeRatio.toFixed(2)}`);
+    console.log(`最大回撤: ${results.metrics.maxDrawdown.toFixed(2)}%`);
+    console.log(`总交易次数: ${results.metrics.totalTrades}`);
+
+  } catch (error) {
+    console.error('回测失败:', error);
+  }
+}
+
+runBacktest();
+```
+
+## 性能优化
+
+### 1. 内存管理
+
+```javascript
+// 使用流式处理大数据
+const fs = require('fs');
+const readline = require('readline');
+
+async function processLargeData(filePath) {
+  const fileStream = fs.createReadStream(filePath);
+  const rl = readline.createInterface({
+    input: fileStream,
+    crlfDelay: Infinity
+  });
+
+  for await (const line of rl) {
+    // 逐行处理数据
+    const data = JSON.parse(line);
+    // 处理逻辑...
+  }
+}
+```
+
+### 2. 并行处理
+
+```javascript
+const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
+
+if (isMainThread) {
+  // 主线程：分发任务
+  const workers = [];
+  const dataChunks = chunkArray(largeData, 4); // 分成4份
+
+  for (let i = 0; i < 4; i++) {
+    const worker = new Worker(__filename, {
+      workerData: dataChunks[i]
+    });
+    workers.push(worker);
+  }
+} else {
+  // 工作线程：处理数据
+  const result = processData(workerData);
+  parentPort.postMessage(result);
+}
+```
+
+## 部署和监控
+
+### 1. PM2 部署
+
+```bash
+# 安装 PM2
+npm install -g pm2
+
+# 启动应用
+pm2 start app.js --name "quant-trading"
+
+# 监控
+pm2 monit
+
+# 日志
+pm2 logs quant-trading
+```
+
+### 2. 监控脚本
+
+```javascript
+// monitor.js
+const os = require('os');
+
+function getSystemMetrics() {
+  return {
+    cpu: os.loadavg(),
+    memory: {
+      total: os.totalmem(),
+      free: os.freemem(),
+      used: os.totalmem() - os.freemem()
+    },
+    uptime: os.uptime()
+  };
+}
+
+setInterval(() => {
+  const metrics = getSystemMetrics();
+  console.log('系统指标:', metrics);
+}, 60000); // 每分钟记录一次
+```
+
+## 最佳实践
+
+1. **错误处理**：始终使用 try-catch 包装异步操作
+2. **日志记录**：使用结构化日志记录关键信息
+3. **数据验证**：在策略执行前验证数据完整性
+4. **性能监控**：定期检查内存使用和CPU占用
+5. **版本控制**：使用 Git 管理代码版本
+6. **测试**：编写单元测试和集成测试
+
+---
+
+通过这个指南，你可以使用 Node.js 构建完整的量化交易系统。建议从简单的策略开始，逐步增加复杂度。 
